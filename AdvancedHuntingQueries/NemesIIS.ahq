@@ -1,0 +1,71 @@
+// IIS writing dlls - low fidelity
+DeviceFileEvents
+| where InitiatingProcessFileName =~ "w3wp.exe"
+| where FileName endswith ".dll"
+
+// IIS outbound connection with internet - medium fidelity
+DeviceNetworkEvents
+| where InitiatingProcessFileName =~ "w3wp.exe"
+| where RemoteIPType == "Public"
+
+// IIS loading unusual modules - low fidelity
+DeviceImageLoadEvents
+| where InitiatingProcessFileName =~ "w3wp.exe"
+| where FolderPath !startswith @"C:\Windows\"
+| where FolderPath !startswith @"C:\Program Files\"
+
+// IIS risky subprocess - medium fidelity
+DeviceProcessEvents
+| where InitiatingProcessFileName =~ "w3wp.exe"
+| where FileName in~ (
+    "cmd.exe",
+    "powershell.exe",
+    "pwsh.exe",
+    "cscript.exe",
+    "wscript.exe",
+    "rundll32.exe",
+    "regsvr32.exe",
+    "mshta.exe",
+    "certutil.exe",
+    "curl.exe",
+    "bitsadmin.exe",
+    "schtasks.exe",
+    "sc.exe",
+    "net.exe",
+    "net1.exe"
+)
+| project
+    Timestamp,
+    DeviceName,
+    AccountName,
+    FileName,
+    ProcessCommandLine,
+    InitiatingProcessFileName,
+    InitiatingProcessCommandLine
+| order by Timestamp desc
+
+// IIS possible webshell - high fidelity
+DeviceFileEvents
+| where ActionType == "FileCreated"
+| where FileName matches regex @"(?i)\.(aspx|ashx|asmx)$"
+| where FolderPath has @"\inetpub\"
+| project
+    Timestamp,
+    DeviceName,
+    FileName,
+    FolderPath,
+    InitiatingProcessFileName
+
+// IIS writing a new DLL and then executing it within 10 minutes - high fidelity
+let NewDlls =
+DeviceFileEvents
+| where ActionType == "FileCreated"
+| where FileName endswith ".dll"
+| project DeviceId, FileName, FolderPath, CreateTime=Timestamp;
+let Loads =
+DeviceImageLoadEvents
+| where InitiatingProcessFileName =~ "w3wp.exe"
+| project DeviceId, FileName, FolderPath, LoadTime=Timestamp;
+NewDlls
+| join kind=inner Loads on DeviceId, FileName, FolderPath
+| where LoadTime between (CreateTime .. CreateTime + 10m)
